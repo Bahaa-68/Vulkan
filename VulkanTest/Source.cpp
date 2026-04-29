@@ -12,16 +12,17 @@
 * Get rid of temperory and unuseful things
 */
 #include "Mesh.h"
-#include<ctime>
-#include <chrono>
-#include <thread>
 
 #include<iostream>
 //#include<cstdlib>
-
+#include<chrono>
+#include<thread>
 #include<vulkan/vulkan.h>
 //#include<glm/vec4.hpp>
 //#include<glm/mat4x4.hpp>
+#include<glm/gtc/matrix_transform.hpp>
+
+
 #include<GLFW/glfw3.h>
 
 
@@ -41,6 +42,14 @@ struct mainDevice {
 	VkDevice lgcDvc;
 }mainDevice;
 
+struct MVP {
+	glm::mat4 model;
+	glm::mat4 view;
+	glm::mat4 projection;
+
+}mvp;
+
+
 VkInstance instance;
 
 VkQueue graphicsQueue;
@@ -55,8 +64,15 @@ VkPipeline pipeline;
 VkFormat swapchainImageFormat;
 VkExtent2D swapchainExtent;
 
-Mesh myMesh;
+std::vector<Mesh> myMesh;
 
+VkDescriptorSetLayout dsLayout;
+
+std::vector<VkBuffer>uniformBuffer;
+std::vector<VkDeviceMemory>uniformBufferMemory;
+
+VkDescriptorPool dsPool;
+std::vector<VkDescriptorSet> descriptorSets;
 
 
 
@@ -589,7 +605,7 @@ void createGraphicsPipeline() {
 	rasterizationCreatInfo.rasterizerDiscardEnable = VK_FALSE;
 	rasterizationCreatInfo.polygonMode = VK_POLYGON_MODE_FILL;
 	rasterizationCreatInfo.lineWidth = 1.0f;
-	rasterizationCreatInfo.cullMode = VK_CULL_MODE_BACK_BIT;
+	rasterizationCreatInfo.cullMode = VK_CULL_MODE_FRONT_BIT;
 	rasterizationCreatInfo.frontFace = VK_FRONT_FACE_CLOCKWISE;
 	rasterizationCreatInfo.depthBiasEnable = VK_FALSE;
 
@@ -619,8 +635,8 @@ void createGraphicsPipeline() {
 
 	VkPipelineLayoutCreateInfo layoutCreateInfo{};
 	layoutCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-	layoutCreateInfo.setLayoutCount = 0;
-	layoutCreateInfo.pSetLayouts = nullptr;
+	layoutCreateInfo.setLayoutCount = 1;
+	layoutCreateInfo.pSetLayouts = &dsLayout;
 	layoutCreateInfo.pushConstantRangeCount = 0;
 	layoutCreateInfo.pPushConstantRanges = nullptr;
 	
@@ -711,6 +727,84 @@ void createCommandBuffer() {
 	}
 }
 
+void createUniformBuffer() {
+	VkDeviceSize bufferSize = sizeof(MVP);
+	uniformBuffer.resize(swapchainImages.size());
+	uniformBufferMemory.resize(swapchainImages.size());
+	for(size_t i = 0; i<uniformBuffer.size(); i++){
+		createBuffer(mainDevice.phDvc, mainDevice.lgcDvc, bufferSize, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, &uniformBuffer[i], &uniformBufferMemory[i]);
+	}
+}
+
+void createDescritorLayout() {
+
+	VkDescriptorSetLayoutBinding dsLayoutBinding{};
+	dsLayoutBinding.binding = 0;
+	dsLayoutBinding.descriptorCount = 1;
+	dsLayoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+	dsLayoutBinding.pImmutableSamplers = nullptr;
+	dsLayoutBinding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+
+	VkDescriptorSetLayoutCreateInfo dsCreateInfo{};
+	dsCreateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+	dsCreateInfo.bindingCount = 1;
+	dsCreateInfo.pBindings = &dsLayoutBinding;
+	
+	vkCreateDescriptorSetLayout(mainDevice.lgcDvc, &dsCreateInfo, nullptr, &dsLayout);
+}
+
+void createDescriptorPool() {
+	VkDescriptorPoolSize poolSize{};
+	poolSize.descriptorCount = static_cast<uint32_t>(uniformBuffer.size());
+	poolSize.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+
+	VkDescriptorPoolCreateInfo dsPoolCreateInfo{};
+	dsPoolCreateInfo.maxSets = static_cast<uint32_t>(uniformBuffer.size());
+	dsPoolCreateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+	dsPoolCreateInfo.poolSizeCount = 1;
+	dsPoolCreateInfo.pPoolSizes = &poolSize;
+	 
+	vkCreateDescriptorPool(mainDevice.lgcDvc, &dsPoolCreateInfo, nullptr, &dsPool);
+
+}
+
+void createDescriptorSet() {
+	descriptorSets.resize(uniformBuffer.size());
+	std::vector<VkDescriptorSetLayout>layouts(uniformBuffer.size(), dsLayout);
+	VkDescriptorSetAllocateInfo dsAllocInfo{};
+	dsAllocInfo.descriptorSetCount = static_cast<uint32_t>(uniformBuffer.size());
+	dsAllocInfo.descriptorPool = dsPool;
+	dsAllocInfo.pSetLayouts = layouts.data();
+	dsAllocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+	
+	vkAllocateDescriptorSets(mainDevice.lgcDvc, &dsAllocInfo, descriptorSets.data());
+		
+	for (size_t i = 0; i < uniformBuffer.size(); i++) {
+		VkDescriptorBufferInfo mvpBufferInfo{};
+		mvpBufferInfo.buffer = uniformBuffer[i];
+		mvpBufferInfo.offset = 0;
+		mvpBufferInfo.range = sizeof(MVP);
+
+		VkWriteDescriptorSet mvpSetWrite{};
+		mvpSetWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		mvpSetWrite.dstSet = descriptorSets[i];
+		mvpSetWrite.descriptorCount = 1;
+		mvpSetWrite.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+		mvpSetWrite.dstBinding = 0;
+		mvpSetWrite.dstArrayElement = 0;
+		mvpSetWrite.pBufferInfo = &mvpBufferInfo;
+
+		vkUpdateDescriptorSets(mainDevice.lgcDvc, 1, &mvpSetWrite, 0, nullptr);
+	}
+}
+
+void updateUniformBuffer(uint32_t imageIndex) {
+	void* data;
+	vkMapMemory(mainDevice.lgcDvc, uniformBufferMemory[imageIndex], 0, sizeof(MVP), 0, &data);
+	memcpy(data, &mvp, sizeof(MVP));
+	vkUnmapMemory(mainDevice.lgcDvc, uniformBufferMemory[imageIndex]);
+}
+
 void recordCommand() {
 	VkCommandBufferBeginInfo cmdBfrBeginInfo{};
 	cmdBfrBeginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -731,12 +825,14 @@ void recordCommand() {
 		vkBeginCommandBuffer(commandbuffers[i], &cmdBfrBeginInfo);
 		vkCmdBeginRenderPass(commandbuffers[i], &renderpassBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
 		vkCmdBindPipeline(commandbuffers[i], VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-
-		VkBuffer vertexBuffers[] = { myMesh.getVertexBuffer() };
-		VkDeviceSize offsets[] = { 0 };
-		vkCmdBindVertexBuffers(commandbuffers[0], 0, 1, vertexBuffers, offsets);
-
-		vkCmdDraw(commandbuffers[i], static_cast<uint32_t>(myMesh.getVerticesCount()), 1, 0, 0);
+		for(int j = 0;j < myMesh.size(); j++){
+			VkBuffer vertexBuffers[] = { myMesh[j].getVertexBuffer()};
+			VkDeviceSize offsets[] = { 0 };
+			vkCmdBindVertexBuffers(commandbuffers[i], 0, 1, vertexBuffers, offsets);
+			vkCmdBindIndexBuffer(commandbuffers[i], myMesh[j].getIndexBuffer(), 0, VK_INDEX_TYPE_UINT32);
+			vkCmdBindDescriptorSets(commandbuffers[i], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &descriptorSets[i], 0, nullptr);
+			vkCmdDrawIndexed(commandbuffers[i], myMesh[j].getindicesCount(), 1, 0, 0, 0);
+		}
 		vkCmdEndRenderPass(commandbuffers[i]);
 		vkEndCommandBuffer(commandbuffers[i]);
 	}
@@ -775,6 +871,7 @@ void draw() {
 
 	vkAcquireNextImageKHR(mainDevice.lgcDvc, swapchain, INT_MAX, imageAvailable[current_frame], drawFences[current_frame], &imageIndex);
 
+	updateUniformBuffer(imageIndex);
 
 	VkSubmitInfo submitInfo{};
 	submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -806,6 +903,9 @@ void draw() {
 
 	current_frame = (current_frame + 1) % max_images;
 }
+void updateModel(glm::mat4 newModel) {
+	mvp.model = newModel;
+}
 
 
 int main() {
@@ -829,45 +929,96 @@ int main() {
 	
 	creatLgcDv();
 
-	std::vector<vertex>vertices = {
-		{{0.4,-0.4,0.0},{0.2,0.5,0.9}},
-		{{0.4,0.4,0.0},{0.8,0.2,0.1}},
-		{{-0.4, 0.4,0.0},{1.0,1.0,1.0}},
-
-		{{-0.4,0.4,0.0},{0.9,0.5,0.9}}
-		//{{-0.4,-0.4,0.0},{0.6,0.9,0.1}},
-		//{{0.4, -0.4,0.0},{0.2,0.5,0.9}}
-	};
-	myMesh = Mesh(mainDevice.phDvc, mainDevice.lgcDvc, &vertices);
-
+	
 
 	createSwapchain();
 
 	createRenderPass();
-
+	createDescritorLayout();
 	createGraphicsPipeline();
 	
 	createFramebuffers();
 	createCommandPool();
+
+	mvp.projection = glm::perspective(glm::radians(45.0f), (float)swapchainExtent.width / (float)swapchainExtent.height, 0.1f, 100.0f);
+	mvp.view = glm::lookAt(glm::vec3(0.0f, 0.0f, 4.0f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(1.0f, 1.0f, 0.0f));
+	//mvp.model = glm::mat4(0.0f);
+
+	mvp.projection[1][1] *= -1;
+
+	std::vector<vertex>vertices = {
+		{{0.4,-0.4,0.0},{0.2,0.5,0.9}},
+		{{0.4,0.4,0.0},{0.8,0.2,0.1}},
+		{{-0.4, 0.4,0.0},{0.9,0.5,0.9}}, 
+
+		{{-0.4,-0.4,0.0},{0.6,0.9,0.1}}
+	};
+	std::vector<vertex>vertices2 = {
+		{{0.4+0.5,-0.4 + 0.5,0.0},{0.6,0.5,0.9}},
+		{{0.4 + 0.5,0.4 + 0.5,0.0},{0.8,0.5,0.4}},
+		{{-0.4 + 0.5, 0.4 + 0.5,0.0},{0.2,0.5,0.7}},
+
+		{{-0.4 + 0.5,-0.4 + 0.5,0.0},{0.6,0.9,0.1}}
+	};
+
+	std::vector<vertex>vertices3 = {
+			{ { -0.4, 0.4, 0.4 },{ 1.0f, 0.0f, 0.0f } } ,	// 0
+			{ { -0.4, -0.4, 0.4 },{ 0.0f, 1.0f, 0.0f } } ,	    // 1
+			{ { 0.4, -0.4, 0.4 },{ 0.0f, 0.0f, 1.0f } },    // 2
+			{ { 0.4, 0.4, 0.4 },{ 1.0f, 1.0f, 0.0f } },  		
+			{ { -0.4, 0.4, -0.4 },{ 1.0f, 0.0f, 0.0f } },	// 0
+			{ { -0.4, -0.4, -0.4 },{ 0.0f, 1.0f, 0.0f } },	    // 1
+			{ { 0.4, -0.4, -0.4 },{ 0.0f, 0.0f, 1.0f } },    // 2
+			{ { 0.4, 0.4, -0.4 },{ 1.0f, 1.0f, 0.0f } }
+	};
+
+	std::vector<uint32_t>indices{
+		0,1,2,2,3,0
+	}; 
+	std::vector<uint32_t>indices2{
+		0,1,2,2,3,0,0,3,7,7,4,0,0,4,5,5,1,0,5,4,7,7,6,5,7,3,2,2,6,7,1,5,6,6,2,1
+	};
+	//Mesh m1 = Mesh(mainDevice.phDvc, mainDevice.lgcDvc, graphicsQueue, graphicsCommandPool, &vertices,&indices );
+//	Mesh m2 = Mesh(mainDevice.phDvc, mainDevice.lgcDvc, graphicsQueue, graphicsCommandPool, &vertices2, &indices);
+	Mesh m3 = Mesh(mainDevice.phDvc, mainDevice.lgcDvc, graphicsQueue, graphicsCommandPool, &vertices3, &indices2);
+
+	//myMesh.push_back(m1);
+	//myMesh.push_back(m2);
+	myMesh.push_back(m3);
+
+
 	createCommandBuffer();
+	createUniformBuffer();
+	createDescriptorPool();
+	createDescriptorSet();
 	recordCommand();
 	createSyncronization();
 	
+	float angle = 0; 
+	float deltaTime = 0.0f;
+	float lastTime = 0.0f;
 
 	while (!glfwWindowShouldClose(window)) {
 
 		glfwPollEvents();
+
+		float now = glfwGetTime();
+		deltaTime = now - lastTime;
+		lastTime = now;
+		angle += 100.0f * deltaTime;
+		if (angle > 360.0f) { angle -= 360.0f; }
+		updateModel(glm::rotate(glm::mat4(1.0f), glm::radians(angle), glm::vec3(1.0f, 1.0f, 1.0f)));
 		draw();
+
 		//std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-
-		
-
 	}
 
+	vkDestroyDescriptorPool(mainDevice.lgcDvc, dsPool, nullptr);
 
 	vkDeviceWaitIdle(mainDevice.lgcDvc);
-	myMesh.destroyVertexBuffer();
-	
+	for(int i =0;i<myMesh.size();i++){
+	myMesh[i].destroyBuffer();
+	}
 	for (int i = 0; i < max_images; i++) {
 		vkDestroySemaphore(mainDevice.lgcDvc, renderFinished[i], nullptr);
 		vkDestroySemaphore(mainDevice.lgcDvc, imageAvailable[i], nullptr);
@@ -877,6 +1028,8 @@ int main() {
 	for(auto &swapchainFramebuffer : swapchainFramebuffers){ 
 		vkDestroyFramebuffer(mainDevice.lgcDvc, swapchainFramebuffer, nullptr);
 	}
+	vkDestroyDescriptorSetLayout(mainDevice.lgcDvc, dsLayout, nullptr);
+
 	vkDestroyPipeline(mainDevice.lgcDvc, pipeline, nullptr);
 	vkDestroyPipelineLayout(mainDevice.lgcDvc, pipelineLayout, nullptr);
 	vkDestroyRenderPass(mainDevice.lgcDvc, renderpass, nullptr);
